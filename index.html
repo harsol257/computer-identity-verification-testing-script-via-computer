@@ -43,6 +43,9 @@
   .stage video, .stage canvas { display: block; width: 100%; height: auto; }
   .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .mirror { transform: scaleX(-1); }
+  #procView { display: none; position: static !important; width: 100%; height: auto; }
+  .stage.proc video { display: none; }
+  .stage.proc #procView { display: block; }
   #status { margin: 0.8rem 0; padding: 0.8rem 1rem; border-radius: 0.6rem; background: var(--panel);
             border: 2px solid var(--line); font-size: 1.15rem; font-weight: 700; min-height: 3.4rem; }
   #status.ok { border-color: var(--ok); color: var(--ok); }
@@ -76,6 +79,15 @@
       <option value="">अपने-आप (डिफ़ॉल्ट वेबकैम)</option>
     </select>
     <p class="note">अगर चेहरा या कार्ड सामने होने पर भी "नहीं दिख रहा" कहे, तो यहाँ से दूसरा कैमरा चुनिए। कुछ कंप्यूटरों में IR (Windows Hello) या वर्चुअल कैमरा पहले आ जाता है, जो सामान्य तस्वीर नहीं देता। कैमरे की सूची में असली नाम कैमरा शुरू करने और अनुमति देने के बाद दिखते हैं।</p>
+
+    <label for="rotSel">तस्वीर की दिशा (DroidCam में तस्वीर अक्सर घूमी हुई आती है)</label>
+    <select id="rotSel">
+      <option value="auto">अपने-आप ढूँढे (चेहरा जाँच में)</option>
+      <option value="0">जैसी आ रही है वैसी (0 डिग्री)</option>
+      <option value="90">90 डिग्री घुमाएँ (घड़ी की दिशा में)</option>
+      <option value="180">180 डिग्री घुमाएँ (उलटी)</option>
+      <option value="270">270 डिग्री घुमाएँ</option>
+    </select>
 
     <label for="facing">कैमरा किस तरह लगा है?</label>
     <select id="facing">
@@ -128,6 +140,7 @@
     <div id="status" role="status" aria-live="off">कैमरा बंद है।</div>
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay aria-label="कैमरे का दृश्य (सिर्फ़ देखने वालों के लिए)"></video>
+      <canvas id="procView" aria-hidden="true"></canvas>
       <canvas id="overlay" aria-hidden="true"></canvas>
     </div>
     <h2>जाँच-सूची</h2>
@@ -200,7 +213,7 @@ function numVal(key) { const v = parseFloat($('f_' + key).value); return isFinit
 function saveSettings() {
   try {
     const o = { ids: {} };
-    ['facing', 'moveWhat', 'placement', 'cardType', 'voiceMode', 'camId'].forEach(k => o.ids[k] = $(k).value);
+    ['facing', 'moveWhat', 'placement', 'cardType', 'voiceMode', 'camId', 'rotSel'].forEach(k => o.ids[k] = $(k).value);
     ['beep', 'photoCheck'].forEach(k => o.ids[k] = $(k).checked);
     NUM_FIELDS.forEach(([k]) => o[k] = numVal(k));
     localStorage.setItem('idhelper.desktop.v1', JSON.stringify(o));
@@ -306,6 +319,46 @@ function mapFaces(det, vw, vh) {
 }
 
 
+
+/* ---------------- तस्वीर घुमाना / चमक बढ़ाना (DroidCam जैसे स्रोतों के लिए) ---------------- */
+const procCanvas = $('procView'), pctx = procCanvas.getContext('2d', { willReadFrequently: true });
+const scanCv = document.createElement('canvas'), sctx = scanCv.getContext('2d', { willReadFrequently: true });
+let rot = 0, boost = 1, noFaceTicks = 0, curSrc = video, mpTs = 0;
+function nextTs() { mpTs = Math.max(mpTs + 1, performance.now()); return mpTs; }   // MediaPipe को बढ़ता समय चाहिए
+
+function drawRot(cv, c2, angle, b) {
+  const vw = video.videoWidth, vh = video.videoHeight, odd = (angle % 180) !== 0;
+  const sw = odd ? vh : vw, sh = odd ? vw : vh;
+  if (cv.width !== sw || cv.height !== sh) { cv.width = sw; cv.height = sh; }
+  c2.save();
+  c2.filter = b !== 1 ? 'brightness(' + b + ')' : 'none';
+  c2.translate(sw / 2, sh / 2); c2.rotate(angle * Math.PI / 180);
+  c2.drawImage(video, -vw / 2, -vh / 2, vw, vh);
+  c2.restore();
+}
+function dimsOf(s) { return s === video ? [video.videoWidth, video.videoHeight] : [s.width, s.height]; }
+function prepSource() {
+  if (rot === 0 && boost === 1) { curSrc = video; $('stage').classList.remove('proc'); }
+  else { drawRot(procCanvas, pctx, rot, boost); curSrc = procCanvas; $('stage').classList.add('proc'); }
+  return curSrc;
+}
+// चेहरा न मिलने पर घुमाव और चमक के अलग-अलग मेल आज़माना
+function scanVariants() {
+  const combos = [[0, 1.8], [90, 1], [270, 1], [180, 1], [90, 1.8], [270, 1.8], [180, 1.8]];
+  for (const [a, b] of combos) {
+    drawRot(scanCv, sctx, a, b);
+    let r = null;
+    try { r = faceDetector.detectForVideo(scanCv, nextTs()); } catch (e) { r = null; }
+    if (r && r.detections && r.detections.length) return { rot: a, boost: b };
+  }
+  return null;
+}
+function applyRotChoice() {
+  const v = $('rotSel').value;
+  if (v === 'auto') { rot = 0; boost = 1; } else { rot = parseInt(v, 10); boost = 1; }
+  noFaceTicks = 0;
+}
+
 /* ---------------- कैमरा सूची और निदान (कंप्यूटर संस्करण) ---------------- */
 let camLabel = '', darkTicks = 0, lastDetNote = '', lastDarkWarnAt = 0;
 
@@ -346,7 +399,7 @@ function frameStats(img, w, h) {
 }
 
 function checkFrameHealth(img, w, h) {
-  const st = frameStats(img, w, h);
+  const st = frameStats(img, w, h); st.mean = st.mean / boost;
   let note = 'फ्रेम की औसत चमक ' + Math.round(st.mean) + ' (0 से 255)';
   if (st.mean < 15) {
     darkTicks++;
@@ -383,12 +436,12 @@ function renderChecks(res) {
 }
 
 function cropLap(sx, sy, sw, sh, tw) {
-  const vw = video.videoWidth, vh = video.videoHeight;
+  const [vw, vh] = dimsOf(curSrc);
   sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
   if (sw < 8 || sh < 8) return null;
   const th = Math.max(8, Math.round(tw * sh / sw));
   crop.width = tw; crop.height = th;
-  cctx.drawImage(video, sx, sy, sw, sh, 0, 0, tw, th);
+  cctx.drawImage(curSrc, sx, sy, sw, sh, 0, 0, tw, th);
   return IDCore.laplacianVariance(cctx.getImageData(0, 0, tw, th).data, tw, th);
 }
 
@@ -403,15 +456,15 @@ async function photoOnCard(quad, vw, vh) {
     const sx = x0 + half * bw * 0.5, sw = bw * 0.5;
     const tw = 320, th = Math.max(8, Math.round(tw * bh / sw));
     crop.width = tw; crop.height = th;
-    cctx.drawImage(video, sx, y0, sw, bh, 0, 0, tw, th);
-    const r = faceDetector.detectForVideo(crop, performance.now() + half);
+    cctx.drawImage(curSrc, sx, y0, sw, bh, 0, 0, tw, th);
+    const r = faceDetector.detectForVideo(crop, nextTs());
     if (r && r.detections && r.detections.length) { found = true; break; }
   }
   return found;
 }
 
 function drawOverlay(vw, vh, guide, shapes, ok) {
-  if (overlay.width !== vw) { overlay.width = vw; overlay.height = vh; }
+  if (overlay.width !== vw || overlay.height !== vh) { overlay.width = vw; overlay.height = vh; }
   octx.clearRect(0, 0, vw, vh);
   const lw = Math.max(3, vw / 200);
   octx.lineWidth = lw; octx.strokeStyle = '#ffd400'; octx.setLineDash([lw * 3, lw * 2]);
@@ -427,13 +480,14 @@ function drawOverlay(vw, vh, guide, shapes, ok) {
 }
 
 async function analyze() {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  if (!vw || !vh) return;
+  if (!video.videoWidth || !video.videoHeight) return;
+  const src = prepSource();
+  const [vw, vh] = dimsOf(src);
   const mode = document.querySelector('input[name=mode]:checked').value;
   const s = getSettings(actualFacing);
   const aw = 240, ah = Math.round(aw * vh / vw);
   work.width = aw; work.height = ah;
-  wctx.drawImage(video, 0, 0, aw, ah);
+  wctx.drawImage(src, 0, 0, aw, ah);
   const img = wctx.getImageData(0, 0, aw, ah).data;
   const healthNote = checkFrameHealth(img, aw, ah);
   let res, guide, shapes = [];
@@ -447,7 +501,7 @@ async function analyze() {
       const bx0 = Math.min(...xs), bx1 = Math.max(...xs), by0 = Math.min(...ys), by1 = Math.max(...ys);
       const insetX = (bx1 - bx0) * 0.12, insetY = (by1 - by0) * 0.12;
       const st = IDCore.brightnessStats(img, aw, ah, bx0 + insetX, by0 + insetY, bx1 - insetX, by1 - insetY);
-      extra.brightness = st.mean; extra.blownFrac = st.blownFrac;
+      extra.brightness = Math.min(255, st.mean / boost); extra.blownFrac = st.blownFrac;
       const k = vw / aw;
       const sharp = cropLap((bx0 + insetX) * k, (by0 + insetY) * k, (bx1 - bx0 - 2 * insetX) * k, (by1 - by0 - 2 * insetY) * k, 360);
       if (sharp !== null) { extra.sharpness = sharp; lastSharp = sharp; }
@@ -466,13 +520,25 @@ async function analyze() {
     lastDetNote = det && det.found ? ('कार्ड मिला, क्षेत्र ' + Math.round(det.areaFrac * 100) + '% फ्रेम') : ('कार्ड नहीं मिला (' + ((det && det.reason) || '?') + ')');
   } else {
     if (!faceDetector) { setStatus('चेहरा पहचानने वाला मॉडल अभी तैयार नहीं है।', ''); return; }
-    const det = faceDetector.detectForVideo(video, performance.now());
-    const faces = mapFaces(det, vw, vh);
+    const det = faceDetector.detectForVideo(src, nextTs());
+    let faces = mapFaces(det, vw, vh);
+    if (faces.length === 0) noFaceTicks++; else noFaceTicks = 0;
+    if (faces.length === 0 && $('rotSel').value === 'auto' && noFaceTicks >= 8 && noFaceTicks % 4 === 0) {
+      const hit = scanVariants();
+      if (hit) {
+        rot = hit.rot; boost = hit.boost; noFaceTicks = 0;
+        const parts = [];
+        if (hit.rot) parts.push('तस्वीर ' + hit.rot + ' डिग्री घुमा दी गई है');
+        if (hit.boost !== 1) parts.push('कम रोशनी के कारण चमक बढ़ाकर जाँच हो रही है');
+        speak('चेहरा मिल गया। ' + parts.join(', ') + '।');
+        return;
+      }
+    }
     const extra = {};
     if (faces.length === 1) {
       const f = faces[0], k = aw / vw;
       const st = IDCore.brightnessStats(img, aw, ah, f.x * k, f.y * k, (f.x + f.w) * k, (f.y + f.h) * k);
-      extra.brightness = st.mean;
+      extra.brightness = Math.min(255, st.mean / boost);
       extra.lrRatio = IDCore.leftRightBrightness(img, aw, ah, f.x * k, f.y * k, (f.x + f.w) * k, (f.y + f.h) * k).ratio;
       const sharp = cropLap(f.x, f.y, f.w, f.h, 200);
       if (sharp !== null) { extra.sharpness = sharp; lastSharp = sharp; }
@@ -485,7 +551,7 @@ async function analyze() {
   }
 
   lastResult = res;
-  setDiag(healthNote + '। ' + lastDetNote + '।');
+  setDiag(healthNote + '। ' + lastDetNote + '। घुमाव: ' + rot + ' डिग्री, चमक-वृद्धि: ' + boost + ' गुना।');
   drawOverlay(vw, vh, guide, shapes, res.ok);
   renderChecks(res);
   handleGuidance(res, s);
@@ -559,11 +625,11 @@ async function start() {
   const st = track0.getSettings();
   actualFacing = $('facing').value;   // कंप्यूटर पर ब्राउज़र facingMode नहीं बताता, इसलिए चुनाव ही मानें
   const mirror = actualFacing === 'user';
-  video.classList.toggle('mirror', mirror); overlay.classList.toggle('mirror', mirror);
+  video.classList.toggle('mirror', mirror); overlay.classList.toggle('mirror', mirror); procCanvas.classList.toggle('mirror', mirror);
   video.srcObject = stream;
   await video.play().catch(() => {});
   running = true; okStreak = 0; successFired = false; pendingKey = ''; lastSpokenKey = ''; photoState = { ok: undefined, at: 0 }; darkTicks = 0;
-  setDiag('');
+  applyRotChoice(); setDiag('');
   $('startBtn').disabled = true; $('stopBtn').disabled = false;
   if (mode === 'face' || $('photoCheck').checked) {
     ensureFaceModel();
@@ -577,7 +643,7 @@ async function start() {
 function stop() {
   running = false; clearTimeout(timer);
   if (stream) stream.getTracks().forEach(t => t.stop());
-  stream = null; video.srcObject = null;
+  stream = null; video.srcObject = null; $('stage').classList.remove('proc');
   octx.clearRect(0, 0, overlay.width, overlay.height);
   $('startBtn').disabled = false; $('stopBtn').disabled = true;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -597,6 +663,7 @@ $('testVoiceBtn').addEventListener('click', () => {
     setStatus('इस कंप्यूटर में हिंदी आवाज़ नहीं मिली। Windows की Speech सेटिंग में हिंदी आवाज़ जोड़िए, या Microsoft Edge ब्राउज़र इस्तेमाल कीजिए, या "स्क्रीन रीडर से" विकल्प चुनिए।', 'bad');
   }
 });
+$('rotSel').addEventListener('change', () => { applyRotChoice(); saveSettings(); });
 $('diagBtn').addEventListener('click', () => { speak($('diag').textContent); });
 $('camId').addEventListener('change', () => {
   savedCamId = $('camId').value; saveSettings();
