@@ -4,6 +4,41 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ID और चेहरा जाँच: आवाज़ मार्गदर्शन (कंप्यूटर के लिए, अभ्यास सिमुलेशन)</title>
+<script>
+(function () {
+  var buf = window.__logBuf = [], lastText = '', lastCount = 1;
+  function fmt(a) {
+    try {
+      return Array.prototype.map.call(a, function (x) {
+        if (x instanceof Error) return x.name + ': ' + x.message + (x.stack ? ' | ' + x.stack.split('\n').slice(0, 3).join(' / ') : '');
+        if (x && typeof x === 'object') { try { return JSON.stringify(x); } catch (e) { return String(x); } }
+        return String(x);
+      }).join(' ');
+    } catch (e) { return '(लॉग बनाने में त्रुटि)'; }
+  }
+  function render() {
+    var el = document.getElementById('logOut'); if (el) el.textContent = buf.join('\n');
+    var c = document.getElementById('logCount'); if (c) c.textContent = '(' + buf.length + ' पंक्तियाँ)';
+  }
+  window.__renderLog = render;
+  window.__addLog = function (level, text) {
+    var key = level + ': ' + text;
+    if (key === lastText && buf.length) { lastCount++; buf[buf.length - 1] = buf[buf.length - 1].replace(/ \(×\d+\)$/, '') + ' (×' + lastCount + ')'; render(); return; }
+    lastText = key; lastCount = 1;
+    var t = new Date().toLocaleTimeString('en-GB');
+    buf.push('[' + t + '] ' + key);
+    if (buf.length > 600) buf.shift();
+    render();
+  };
+  ['log', 'info', 'warn', 'error'].forEach(function (l) {
+    var o = console[l];
+    console[l] = function () { window.__addLog(l.toUpperCase(), fmt(arguments)); o.apply(console, arguments); };
+  });
+  window.addEventListener('error', function (e) { window.__addLog('ERROR', (e.message || 'अज्ञात त्रुटि') + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')); });
+  window.addEventListener('unhandledrejection', function (e) { window.__addLog('ERROR', 'अनसुलझा वादा: ' + fmt([e.reason])); });
+  document.addEventListener('DOMContentLoaded', render);
+})();
+</script>
 <style>
   :root {
     --bg: #ffffff; --fg: #111418; --muted: #4a5360; --line: #b9c0ca;
@@ -57,6 +92,8 @@
   summary { cursor: pointer; font-weight: 700; padding: 0.7rem 0; }
   .grid { display: grid; grid-template-columns: 1fr; gap: 0 1rem; }
   @media (min-width: 40rem) { .grid { grid-template-columns: 1fr 1fr; } }
+  #logOut { white-space: pre-wrap; word-break: break-word; max-height: 22rem; overflow: auto; background: var(--panel);
+            border: 2px solid var(--line); border-radius: 0.5rem; padding: 0.6rem; font: 0.8rem/1.45 ui-monospace, Consolas, monospace; margin: 0.6rem 0 0; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
@@ -159,6 +196,16 @@
   </details>
 
   <p class="note">सुझाव: पहले सादी, एक रंग की पृष्ठभूमि (दीवार या मेज़) के सामने अभ्यास कीजिए। कैमरे के लिए पेज HTTPS पर या localhost पर खुलना चाहिए (GitHub Pages पर खुलता है)। फ़ाइल को सीधे दो बार क्लिक करके खोलने पर कुछ ब्राउज़र हर बार अनुमति माँगते हैं या कैमरा नहीं देते। कार्ड के पीछे सादी, एक रंग की चीज़ (कागज़ या कपड़ा) रखने से पहचान बहुत बेहतर होती है।</p>
+  <details id="logDetails">
+    <summary>त्रुटि और लॉग <span id="logCount"></span>: दिखाएँ / छुपाएँ</summary>
+    <p class="note">ब्राउज़र की console त्रुटियाँ और इस पेज के जाँच-संदेश यहाँ जमा होते हैं। कोई समस्या हो तो "लॉग कॉपी करें" दबाकर पूरा पाठ भेज दीजिए।</p>
+    <div class="row">
+      <button id="logCopyBtn" type="button">लॉग कॉपी करें</button>
+      <button id="logInfoBtn" type="button">तकनीकी जानकारी जोड़ें</button>
+      <button id="logClearBtn" type="button">लॉग साफ़ करें</button>
+    </div>
+    <pre id="logOut" tabindex="0" role="log" aria-label="लॉग"></pre>
+  </details>
 </main>
 
 <script src="core.js"></script>
@@ -182,6 +229,7 @@ const NUM_FIELDS = [
   ['glareFrac', 'चमक (glare) का अधिकतम अंश', 0.01],
   ['sharpMin', 'साफ़पन की न्यूनतम सीमा (कार्ड)', 10],
   ['faceSharpMin', 'साफ़पन की न्यूनतम सीमा (चेहरा)', 5],
+  ['faceMinConf', 'चेहरा पहचान का न्यूनतम भरोसा (0.1 से 0.9; कम = ज़्यादा संवेदनशील)', 0.05],
   ['faceSizeMin', 'चेहरे का न्यूनतम आकार', 0.01],
   ['faceSizeMax', 'चेहरे का अधिकतम आकार', 0.01],
   ['faceCenterTolX', 'चेहरे के बाएँ-दाएँ खिसकाव की छूट', 0.01],
@@ -192,7 +240,7 @@ const NUM_FIELDS = [
   ['speechRate', 'बोलने की गति (1 = सामान्य)', 0.1]
 ];
 // कंप्यूटर वेबकैम के लिए डिफ़ॉल्ट: कार्ड छोटा दिखता है, तस्वीर कम तीखी होती है
-const EXTRA_DEFAULTS = { faceSharpMin: 25, holdSeconds: 2, speechRate: 1,
+const EXTRA_DEFAULTS = { faceMinConf: 0.3, faceSharpMin: 25, holdSeconds: 2, speechRate: 1,
   guideWidthFrac: 0.5, sharpMin: 60, minBrightness: 60, facing: 'user' };
 
 function defaults() { return Object.assign({}, IDCore.DEFAULTS, EXTRA_DEFAULTS); }
@@ -285,16 +333,21 @@ function ensureFaceModel() {
   faceLoading = (async () => {
     setStatus('चेहरा पहचानने वाला मॉडल डाउनलोड हो रहा है। कृपया प्रतीक्षा कीजिए।', '');
     try {
+      dbg('चेहरा-मॉडल: लाइब्रेरी डाउनलोड शुरू (' + MP_BASE + ')');
       const vision = await import(MP_BASE + '/vision_bundle.mjs');
+      dbg('चेहरा-मॉडल: लाइब्रेरी मिल गई, WASM फ़ाइलें लोड हो रही हैं');
       const fileset = await vision.FilesetResolver.forVisionTasks(MP_BASE + '/wasm');
+      dbg('चेहरा-मॉडल: WASM तैयार');
       for (const delegate of ['CPU', 'GPU']) {
         try {
           faceDetector = await vision.FaceDetector.createFromOptions(fileset, {
             baseOptions: { modelAssetPath: FACE_MODEL, delegate },
-            runningMode: 'VIDEO', minDetectionConfidence: 0.5
+            runningMode: 'VIDEO', minDetectionConfidence: numVal('faceMinConf')
           });
+          faceDetector._conf = numVal('faceMinConf'); usedDelegate = delegate;
+          dbg('चेहरा-मॉडल: ' + delegate + ' चालक से बन गया');
           break;
-        } catch (e) { faceDetector = null; }
+        } catch (e) { faceDetector = null; console.error('चेहरा-मॉडल ' + delegate + ' चालक से नहीं बना:', e); }
       }
       if (!faceDetector) throw new Error('मॉडल नहीं बना');
       speak('चेहरा पहचानने वाला मॉडल तैयार है।', false);
@@ -319,6 +372,21 @@ function mapFaces(det, vw, vh) {
 }
 
 
+
+/* ---------------- लॉग के सहायक ---------------- */
+const dbg = (m) => { if (window.__addLog) window.__addLog('INFO', m); };
+const dbgTimes = {};
+function dbgEvery(key, ms, m) { const n = Date.now(); if (!dbgTimes[key] || n - dbgTimes[key] >= ms) { dbgTimes[key] = n; dbg(m); } }
+let usedDelegate = '-', lastCT = -1, frozenTicks = 0, lastScanNote = '';
+function sysInfo() {
+  dbg('तकनीकी जानकारी: ब्राउज़र=' + navigator.userAgent);
+  dbg('पता=' + location.protocol + '//' + location.host + ' | सुरक्षित संदर्भ=' + window.isSecureContext + ' | MediaPipe=' + MP_VER + ' | मॉडल-चालक=' + usedDelegate + ' | मॉडल लोड=' + (faceDetector ? 'हाँ' : 'नहीं'));
+  dbg('वीडियो: ' + video.videoWidth + '×' + video.videoHeight + ' | readyState=' + video.readyState + ' | currentTime=' + (video.currentTime || 0).toFixed(2) + ' | घुमाव=' + rot + ' | चमक-वृद्धि=' + boost);
+  try { if (stream) dbg('ट्रैक सेटिंग: ' + JSON.stringify(stream.getVideoTracks()[0].getSettings())); } catch (e) {}
+  if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    navigator.mediaDevices.enumerateDevices().then(l => dbg('कैमरे: ' + l.filter(d => d.kind === 'videoinput').map(d => d.label || '(नाम छुपा)').join(' ; ')));
+  }
+}
 
 /* ---------------- तस्वीर घुमाना / चमक बढ़ाना (DroidCam जैसे स्रोतों के लिए) ---------------- */
 const procCanvas = $('procView'), pctx = procCanvas.getContext('2d', { willReadFrequently: true });
@@ -348,7 +416,7 @@ function scanVariants() {
   for (const [a, b] of combos) {
     drawRot(scanCv, sctx, a, b);
     let r = null;
-    try { r = faceDetector.detectForVideo(scanCv, nextTs()); } catch (e) { r = null; }
+    try { r = faceDetector.detectForVideo(scanCv, nextTs()); } catch (e) { console.warn('स्कैन में त्रुटि:', e); r = null; }
     if (r && r.detections && r.detections.length) return { rot: a, boost: b };
   }
   return null;
@@ -520,8 +588,18 @@ async function analyze() {
     lastDetNote = det && det.found ? ('कार्ड मिला, क्षेत्र ' + Math.round(det.areaFrac * 100) + '% फ्रेम') : ('कार्ड नहीं मिला (' + ((det && det.reason) || '?') + ')');
   } else {
     if (!faceDetector) { setStatus('चेहरा पहचानने वाला मॉडल अभी तैयार नहीं है।', ''); return; }
+    const wantConf = numVal('faceMinConf');
+    if (faceDetector._conf !== wantConf) { try { faceDetector.setOptions({ minDetectionConfidence: wantConf }); faceDetector._conf = wantConf; dbg('न्यूनतम भरोसा ' + wantConf + ' किया गया'); } catch (e) { console.warn('setOptions त्रुटि:', e); } }
+    const t0 = performance.now();
     const det = faceDetector.detectForVideo(src, nextTs());
+    const infMs = performance.now() - t0;
     let faces = mapFaces(det, vw, vh);
+    const ct = video.currentTime;
+    if (ct === lastCT) frozenTicks++; else frozenTicks = 0;
+    lastCT = ct;
+    if (frozenTicks === 12) console.warn('वीडियो की फ्रेम आगे नहीं बढ़ रही (currentTime स्थिर है)। DroidCam की फ़ीड रुकी हो सकती है।');
+    dbgEvery('face', 2000, 'चेहरा जाँच: मिले=' + faces.length + (faces[0] ? (' भरोसा=' + faces[0].score.toFixed(2) + ' चौड़ाई=' + Math.round(faces[0].w) + 'px') : '') +
+      ', अनुमान-समय=' + infMs.toFixed(0) + 'ms, स्रोत=' + vw + '×' + vh + ', घुमाव=' + rot + ', चमक-वृद्धि=' + boost + ', currentTime=' + ct.toFixed(2));
     if (faces.length === 0) noFaceTicks++; else noFaceTicks = 0;
     if (faces.length === 0 && $('rotSel').value === 'auto' && noFaceTicks >= 8 && noFaceTicks % 4 === 0) {
       const hit = scanVariants();
@@ -530,9 +608,11 @@ async function analyze() {
         const parts = [];
         if (hit.rot) parts.push('तस्वीर ' + hit.rot + ' डिग्री घुमा दी गई है');
         if (hit.boost !== 1) parts.push('कम रोशनी के कारण चमक बढ़ाकर जाँच हो रही है');
+        dbg('स्कैन सफल: घुमाव=' + hit.rot + ', चमक-वृद्धि=' + hit.boost);
         speak('चेहरा मिल गया। ' + parts.join(', ') + '।');
         return;
       }
+      dbgEvery('scanfail', 5000, 'स्कैन: किसी भी घुमाव या चमक पर चेहरा नहीं मिला।');
     }
     const extra = {};
     if (faces.length === 1) {
@@ -621,13 +701,15 @@ async function start() {
   }
   const track0 = stream.getVideoTracks()[0];
   camLabel = track0.label || '';
+  try { dbg('कैमरा खुला: ' + camLabel + ' | ' + JSON.stringify(track0.getSettings())); } catch (e) {}
   await refreshCameras(track0.getSettings().deviceId || $('camId').value);
   const st = track0.getSettings();
   actualFacing = $('facing').value;   // कंप्यूटर पर ब्राउज़र facingMode नहीं बताता, इसलिए चुनाव ही मानें
   const mirror = actualFacing === 'user';
   video.classList.toggle('mirror', mirror); overlay.classList.toggle('mirror', mirror); procCanvas.classList.toggle('mirror', mirror);
   video.srcObject = stream;
-  await video.play().catch(() => {});
+  await video.play().catch((e) => console.warn('video.play त्रुटि:', e));
+  dbg('वीडियो चालू: readyState=' + video.readyState + ' आकार=' + video.videoWidth + '×' + video.videoHeight);
   running = true; okStreak = 0; successFired = false; pendingKey = ''; lastSpokenKey = ''; photoState = { ok: undefined, at: 0 }; darkTicks = 0;
   applyRotChoice(); setDiag('');
   $('startBtn').disabled = true; $('stopBtn').disabled = false;
@@ -663,6 +745,16 @@ $('testVoiceBtn').addEventListener('click', () => {
     setStatus('इस कंप्यूटर में हिंदी आवाज़ नहीं मिली। Windows की Speech सेटिंग में हिंदी आवाज़ जोड़िए, या Microsoft Edge ब्राउज़र इस्तेमाल कीजिए, या "स्क्रीन रीडर से" विकल्प चुनिए।', 'bad');
   }
 });
+$('logCopyBtn').addEventListener('click', async () => {
+  const t = (window.__logBuf || []).join('\n');
+  try { await navigator.clipboard.writeText(t); speak('लॉग कॉपी हो गया।'); }
+  catch (e) {
+    const r = document.createRange(); r.selectNodeContents($('logOut')); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    speak('अपने-आप कॉपी नहीं हुआ। लॉग चुन लिया गया है, Ctrl और C दबाइए।');
+  }
+});
+$('logClearBtn').addEventListener('click', () => { window.__logBuf.length = 0; window.__renderLog(); speak('लॉग साफ़ हो गया।'); });
+$('logInfoBtn').addEventListener('click', () => { sysInfo(); speak('तकनीकी जानकारी लॉग में जोड़ दी गई।'); });
 $('rotSel').addEventListener('change', () => { applyRotChoice(); saveSettings(); });
 $('diagBtn').addEventListener('click', () => { speak($('diag').textContent); });
 $('camId').addEventListener('change', () => {
@@ -691,6 +783,7 @@ document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('c
 }));
 
 buildFields(); loadSettings(); refreshCameras();
+dbg('पेज तैयार। ब्राउज़र=' + navigator.userAgent + ' | सुरक्षित संदर्भ=' + window.isSecureContext + ' | पता=' + location.protocol + '//' + location.host);
 window.addEventListener('pagehide', stop);
 </script>
 </body>
