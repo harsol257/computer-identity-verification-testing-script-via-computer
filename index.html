@@ -682,23 +682,42 @@ async function start() {
     speak('यह ब्राउज़र कैमरा नहीं दे सकता। पेज HTTPS पर खोलिए।'); setStatus('कैमरा उपलब्ध नहीं है। पेज HTTPS पर खोलिए।', 'bad'); return;
   }
   const mode = document.querySelector('input[name=mode]:checked').value;
-  saveSettings();
+  dbg('"कैमरा शुरू करें" दबाया गया। जाँच-प्रकार=' + mode + ', चुना कैमरा=' + (($('camId').value || savedCamId) ? 'हाँ' : 'डिफ़ॉल्ट'));
+  try { saveSettings(); } catch (e) { console.error('सेटिंग सहेजने में त्रुटि:', e); }
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const ps = await navigator.permissions.query({ name: 'camera' });
+      dbg('कैमरे की अनुमति की स्थिति: ' + ps.state + (ps.state === 'denied' ? ' (ब्लॉक है)' : (ps.state === 'prompt' ? ' (पूछी जाएगी)' : '')));
+    }
+  } catch (e) { dbg('अनुमति-स्थिति जाँची नहीं जा सकी: ' + e.name); }
+  const wd = setTimeout(() => {
+    const m = 'कैमरे से 8 सेकंड में जवाब नहीं आया। ब्राउज़र के पते वाली पट्टी में कैमरे का अनुमति-संदेश या चिह्न देखिए और "अनुमति दें" चुनिए। DroidCam जैसा वर्चुअल कैमरा हो तो DroidCam क्लाइंट में फ़ीड चालू रखिए, या उसे बंद करके दोबारा चालू कीजिए।';
+    console.warn(m); setStatus(m, 'bad'); speak(m);
+  }, 8000);
   try {
     const chosen = $('camId').value || savedCamId;
     const base = { width: { ideal: 1280 }, height: { ideal: 720 } };
-    const tryOpen = (v) => navigator.mediaDevices.getUserMedia({ video: v, audio: false });
+    const tryOpen = (v) => { dbg('कैमरा माँगा जा रहा है: ' + JSON.stringify(v)); return navigator.mediaDevices.getUserMedia({ video: v, audio: false }); };
     if (chosen) {
       try { stream = await tryOpen(Object.assign({ deviceId: { exact: chosen } }, base)); }
-      catch (e0) { stream = await tryOpen(base); }       // चुना हुआ कैमरा न मिले तो डिफ़ॉल्ट
+      catch (e0) { console.warn('चुना हुआ कैमरा नहीं खुला, डिफ़ॉल्ट आज़मा रहे हैं: ' + e0.name + ': ' + e0.message); stream = await tryOpen(base); }
     } else {
-      stream = await tryOpen(base);
+      try { stream = await tryOpen(base); }
+      catch (e1) {
+        if (e1.name === 'OverconstrainedError' || e1.name === 'AbortError' || e1.name === 'TypeError') {
+          console.warn('आकार वाली माँग विफल (' + e1.name + '), सादी माँग आज़मा रहे हैं।'); stream = await tryOpen(true);
+        } else throw e1;
+      }
     }
   } catch (e) {
-    const why = e.name === 'NotAllowedError' ? 'अनुमति नहीं मिली। ब्राउज़र के पते वाली पट्टी में कैमरे की अनुमति दीजिए।'
+    clearTimeout(wd);
+    console.error('कैमरा नहीं खुला: ' + e.name + ': ' + e.message);
+    const why = e.name === 'NotAllowedError' ? 'अनुमति नहीं मिली। पते वाली पट्टी में ताले या कैमरे के चिह्न पर जाकर कैमरा "अनुमति दें" कीजिए। Windows की Settings में Privacy और Security, फिर Camera में "Let desktop apps access your camera" भी चालू होना चाहिए।'
       : (e.name === 'NotReadableError' ? 'कैमरा किसी दूसरे प्रोग्राम (Zoom, Teams आदि) में चल रहा है। उसे बंद कीजिए।'
       : (e.name === 'NotFoundError' ? 'कोई कैमरा नहीं मिला।' : 'कैमरा नहीं खुल सका।'));
-    speak(why); setStatus(why + ' (' + e.name + ')', 'bad'); return;
+    speak(why); setStatus(why + ' (' + e.name + ': ' + e.message + ')', 'bad'); return;
   }
+  clearTimeout(wd);
   const track0 = stream.getVideoTracks()[0];
   camLabel = track0.label || '';
   try { dbg('कैमरा खुला: ' + camLabel + ' | ' + JSON.stringify(track0.getSettings())); } catch (e) {}
@@ -733,7 +752,7 @@ function stop() {
 }
 
 /* ---------------- बटन ---------------- */
-$('startBtn').addEventListener('click', start);
+$('startBtn').addEventListener('click', () => { dbg('कैमरा शुरू करें बटन पर क्लिक मिला।'); start().catch(e => console.error('start() में अप्रत्याशित त्रुटि:', e)); });
 $('stopBtn').addEventListener('click', stop);
 $('reportBtn').addEventListener('click', () => {
   if (!lastResult) { speak('अभी कोई रिपोर्ट नहीं है। पहले कैमरा शुरू कीजिए।'); return; }
